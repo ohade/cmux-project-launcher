@@ -88,9 +88,10 @@ agent_field() {
     gemini:surface_name) printf '%s' 'Gemini' ;;
     gemini:startup) printf '%s' 'helper' ;;
     gemini:rename_mode) printf '%s' 'helper' ;;
-    # coopgemini runs the resolved .../gemini-cli/bundle/gemini.js, so node's
-    # command line names gemini.js; a Gemini typed by hand shows .../bin/gemini.
-    gemini:process_regex) printf '%s' '(^|[[:space:]/])gemini(\.js)?([[:space:]]|$)' ;;
+    # coopgemini runs Antigravity CLI (~/.local/bin/agy); legacy Gemini CLI ran
+    # .../gemini-cli/bundle/gemini.js or .../bin/gemini. Anchor `agy` to argv[0]
+    # so a command argument named `agy` (for example `vim agy`) does not match.
+    gemini:process_regex) printf '%s' '(^[[:space:]]*([^[:space:]]*/)?agy([[:space:]]|$)|(^|[[:space:]/])gemini(\.js)?([[:space:]]|$))' ;;
     cursorcodex:surface_name) printf '%s' 'CursorCodex' ;;
     cursorcodex:startup) printf '%s' 'helper' ;;
     cursorcodex:rename_mode) printf '%s' 'helper' ;;

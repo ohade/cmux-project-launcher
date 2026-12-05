@@ -1054,12 +1054,15 @@ case "${CMUX_FAKE_AGENT_PROCESS_MODE:-ready}:$tty" in
   ready:ttys028)
     printf '/Users/example/.local/bin/agent --model grok-4.7-xhigh\n'
     ;;
-  # coopgemini runs Gemini by its resolved path, so the live node process names
-  # gemini.js inside the gemini-cli package, not a bare "gemini" (2026-10-05).
-  # CMUX_FAKE_GEMINI_PROCESS=symlink is a Gemini started through the gemini symlink.
+  # coopgemini runs Antigravity CLI (~/.local/bin/agy); legacy Gemini CLI ran
+  # .../gemini-cli/bundle/gemini.js or .../bin/gemini.
   ready:ttys029)
     if [[ "${CMUX_FAKE_GEMINI_PROCESS:-coop}" == "symlink" ]]; then
       printf 'node /opt/homebrew/bin/gemini\n'
+    elif [[ "${CMUX_FAKE_GEMINI_PROCESS:-coop}" == "agy" ]]; then
+      printf '/Users/example/.local/bin/agy --settings {"modelProvider":"gemini"} --dangerously-skip-permissions\n'
+    elif [[ "${CMUX_FAKE_GEMINI_PROCESS:-coop}" == "arg-only" ]]; then
+      printf '/usr/bin/vim /tmp/agy\n'
     else
       printf 'node /opt/homebrew/lib/node_modules/@google/gemini-cli/bundle/gemini.js\n'
     fi
@@ -3984,10 +3987,16 @@ setup_fake_wakes live-five-coop
 room_case live-five-coop "${live_room_args[@]}" CMUX_FAKE_AGENT_ROSTER=codex,claude,grok,gemini,cursorcodex
 [[ "$room_case_status" -eq 0 ]]
 grep -Fq 'Reattached live-five-coop in workspace:7 using AMQ session live-five-coop' "$stdout_log"
-# A Gemini started through the gemini symlink still counts too.
+# A Gemini started through the gemini symlink or Antigravity CLI (agy) still counts too.
 room_case live-five-coop "${live_room_args[@]}" CMUX_FAKE_AGENT_ROSTER=codex,claude,grok,gemini,cursorcodex CMUX_FAKE_GEMINI_PROCESS=symlink
 [[ "$room_case_status" -eq 0 ]]
 grep -Fq 'Reattached live-five-coop in workspace:7 using AMQ session live-five-coop' "$stdout_log"
+room_case live-five-coop "${live_room_args[@]}" CMUX_FAKE_AGENT_ROSTER=codex,claude,grok,gemini,cursorcodex CMUX_FAKE_GEMINI_PROCESS=agy
+[[ "$room_case_status" -eq 0 ]]
+grep -Fq 'Reattached live-five-coop in workspace:7 using AMQ session live-five-coop' "$stdout_log"
+# A non-provider command taking `agy` as an argument (for example `vim /tmp/agy`) must not count as a live Gemini provider.
+room_case live-five-coop "${live_room_args[@]}" CMUX_FAKE_AGENT_ROSTER=codex,claude,grok,gemini,cursorcodex CMUX_FAKE_GEMINI_PROCESS=arg-only
+[[ "$room_case_status" -ne 0 ]]
 
 # An added Codex whose wake attach is refused is closed again and retired: a
 # pane with no wake would make every later launch refuse the workspace.
