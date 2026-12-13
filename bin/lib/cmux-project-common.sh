@@ -343,10 +343,18 @@ workspace_surface_rows() {
   local -a pane_refs
   pane_refs=()
 
-  if ! pane_output="$("$cmux_bin" list-panes --workspace "$target_workspace_ref" 2>&1)"; then
-    echo "cmux list-panes failed for $target_workspace_ref: $pane_output" >&2
-    return 2
-  fi
+  # cmux 0.65.2 can answer "Workspace ref not found" for a workspace it created a
+  # moment ago, and the same ref resolves shortly after (five launches on
+  # 2026-12-05, Gate 4 on 2026-12-13). This runs right after the create, so that
+  # one answer is retried for up to 5 s; any other failure returns at once.
+  local not_found_deadline=$((SECONDS + 5))
+  while ! pane_output="$("$cmux_bin" list-panes --workspace "$target_workspace_ref" 2>&1)"; do
+    if [[ "$pane_output" != *"Workspace ref not found"* ]] || (( SECONDS >= not_found_deadline )); then
+      echo "cmux list-panes failed for $target_workspace_ref: $pane_output" >&2
+      return 2
+    fi
+    sleep 0.25
+  done
   while IFS= read -r row || [[ -n "$row" ]]; do
     [[ -n "$row" ]] && pane_refs+=("$row")
   done < <(printf '%s\n' "$pane_output" | extract_cmux_refs pane | head -n "${#known_agents_pipeline[@]}")

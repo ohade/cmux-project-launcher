@@ -353,6 +353,17 @@ JSON
     printf '1: window:2\n'
     ;;
   list-panes)
+    # CMUX_FAKE_LIST_PANES_NOT_FOUND=N: the first N calls answer as cmux 0.65.2
+    # sometimes does for a workspace it has just created.
+    if [[ -n "${CMUX_FAKE_LIST_PANES_NOT_FOUND:-}" ]]; then
+      list_panes_calls="$(cat "${CMUX_FAKE_SEND_LOG:?}.list-panes-calls" 2>/dev/null || printf 0)"
+      list_panes_calls=$((list_panes_calls + 1))
+      printf '%s' "$list_panes_calls" >"${CMUX_FAKE_SEND_LOG:?}.list-panes-calls"
+      if [[ "$list_panes_calls" -le "$CMUX_FAKE_LIST_PANES_NOT_FOUND" ]]; then
+        printf 'Error: Workspace ref not found: workspace:10\n' >&2
+        exit 1
+      fi
+    fi
     roster_now="$(fake_roster_now)"
     case "$roster_now" in
       codex)
@@ -4154,5 +4165,42 @@ for update_mode in live after-home; do
     exit 1
   fi
 done
+
+# cmux 0.65.2 can answer "Workspace ref not found" for a workspace it created a
+# moment ago; the same ref resolves shortly after. Seen live five times on
+# 2026-12-05 and in Gate 4 on 2026-12-13: the launch failed and the close of the
+# "unsuccessful" workspace failed the same way, leaving its agents running.
+: >"$send_log"
+: >"$key_log"
+: >"$event_log"
+: >"$create_log"
+: >"$select_log"
+: >"$open_log"
+: >"$close_log"
+rm -f "$send_log.list-panes-calls"
+not_found_status=0
+CMUX_FAKE_LIST_PANES_NOT_FOUND=2 \
+  CMUX_FAKE_SEND_LOG="$send_log" \
+  CMUX_FAKE_KEY_LOG="$key_log" \
+  CMUX_FAKE_CREATE_LOG="$create_log" \
+  CMUX_FAKE_SELECT_LOG="$select_log" \
+  CMUX_FAKE_OPEN_LOG="$open_log" \
+  CMUX_FAKE_CLOSE_LOG="$close_log" \
+  CMUX_PROJECT_LAUNCHER_CMUX="$fake_cmux" \
+  CMUX_PROJECT_LAUNCHER_AMQ="$fake_amq" \
+  CMUX_PROJECT_LAUNCHER_OPEN="$fake_open" \
+  CMUX_PROJECT_LAUNCHER_AMQ_ROOT="$fake_amq_root" \
+  CMUX_PROJECT_LAUNCHER_POLL=1 \
+  CMUX_PROJECT_LAUNCHER_SUBMIT_CONFIRM_WAIT=3 \
+  CMUX_PROJECT_LAUNCHER_WAIT=0 \
+    $launch_bash "$repo_root/bin/cmux-project-launch" --no-start demo-project \
+      >"$stdout_log" 2>"$tmp_dir/stderr.log" || not_found_status=$?
+if [[ "$not_found_status" -ne 0 || -s "$close_log" ]] || ! grep -Fq $'surface:26\t/rename' "$send_log"; then
+  printf 'a new workspace that cmux briefly reported as not found failed the launch (exit %s)\n' \
+    "$not_found_status" >&2
+  cat "$tmp_dir/stderr.log" >&2
+  exit 1
+fi
+[[ "$(cat "$send_log.list-panes-calls")" -ge 3 ]]
 
 printf 'ok - cmux project launch shell fixtures passed\n'
