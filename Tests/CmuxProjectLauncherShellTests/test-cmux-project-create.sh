@@ -243,6 +243,15 @@ case "$cmd" in
         surface="${read_args[$((i + 1))]}"
       fi
     done
+    # CMUX_FAKE_CODEX_UPDATE_PROMPT=live shows Codex's "Update available" prompt
+    # until an Esc reaches it.
+    if [[ "$surface" == "surface:26" && -n "${CMUX_FAKE_CODEX_UPDATE_PROMPT:-}" &&
+      ! -e "${CMUX_FAKE_SEND_LOG:?}.update-prompt-dismissed" ]]; then
+      printf '  Update available · 0.177.1 → 0.177.4\n\n'
+      printf '› 1. Update now (runs `npm install -g @openai/codex`)\n'
+      printf '  2. Skip\n  3. Skip until next version\n\n  enter continue · esc skip\n'
+      exit 0
+    fi
     if [[ "$surface" == "surface:26" ]]; then
       printf 'OpenAI Codex\n'
       printf 'gpt-5.4 100%% left\n'
@@ -333,6 +342,10 @@ case "$cmd" in
           ;;
       esac
     done
+    if [[ "$surface" == "surface:26" && -n "${CMUX_FAKE_CODEX_UPDATE_PROMPT:-}" &&
+      ! -e "${CMUX_FAKE_SEND_LOG:?}.update-prompt-dismissed" ]]; then
+      printf 'send %s\n' "$payload" >>"${CMUX_FAKE_SEND_LOG:?}.into-update-prompt"
+    fi
     printf '%s\t%s\n' "$surface" "$payload" >>"${CMUX_FAKE_SEND_LOG:?}"
     ;;
   send-key)
@@ -349,6 +362,16 @@ case "$cmd" in
           ;;
       esac
     done
+    if [[ "$surface" == "surface:26" && -n "${CMUX_FAKE_CODEX_UPDATE_PROMPT:-}" &&
+      ! -e "${CMUX_FAKE_SEND_LOG:?}.update-prompt-dismissed" ]]; then
+      if [[ "$key" == escape ]]; then
+        # The update prompt consumes this Esc; the composer never sees it.
+        : >"${CMUX_FAKE_SEND_LOG:?}.update-prompt-dismissed"
+        exit 0
+      fi
+      # Any other key on the prompt could pick "Update now".
+      printf 'key %s\n' "$key" >>"${CMUX_FAKE_SEND_LOG:?}.into-update-prompt"
+    fi
     printf '%s\t%s\n' "$surface" "$key" >>"${CMUX_FAKE_KEY_LOG:?}"
     if [[ "${CMUX_FAKE_READ_FAIL_AFTER_START:-0}" == "1" ]] \
       && grep -Fq '/start display' "${CMUX_FAKE_SEND_LOG:?}" \
@@ -845,5 +868,47 @@ fi
 
 grep -Fq 'did not contain a JSON object' "$stderr_log"
 [[ ! -f "$tmp_dir/invalid-draft.json" ]]
+
+# A Codex behind its "Update available" prompt gets Esc ("Skip", this launch
+# only) and nothing else: Enter or a typed name could pick "Update now". The
+# create then continues to the Codex rename and Claude's /start as usual.
+: >"$send_log"
+: >"$key_log"
+: >"$create_log"
+: >"$close_log"
+rm -f "$fake_progress/progress__display.md" "$send_log.update-prompt-dismissed" \
+  "$send_log.into-update-prompt"
+update_status=0
+CMUX_FAKE_CODEX_UPDATE_PROMPT=live \
+CMUX_FAKE_SEND_LOG="$send_log" \
+CMUX_FAKE_KEY_LOG="$key_log" \
+CMUX_FAKE_CREATE_LOG="$create_log" \
+CMUX_FAKE_CLOSE_LOG="$close_log" \
+CMUX_FAKE_PROGRESS_ROOT="$fake_progress" \
+CMUX_FAKE_AMQ_ROOT="$tmp_dir/amq-root" \
+CMUX_PROJECT_LAUNCHER_CMUX="$fake_cmux" \
+CMUX_PROJECT_LAUNCHER_AMQ="$fake_amq" \
+CMUX_PROJECT_LAUNCHER_PROGRESS_ROOT="$fake_progress" \
+CMUX_PROJECT_LAUNCHER_WORKSPACE_ROOT="$golden_workspace_root" \
+CMUX_PROJECT_LAUNCHER_POLL=1 \
+  $create_bash "$repo_root/bin/cmux-project-create" --mode create --project display --brief-file "$brief_file" \
+    >"$stdout_log" 2>"$stderr_log" || update_status=$?
+if [[ ! -e "$send_log.update-prompt-dismissed" ]]; then
+  printf 'create: codex update prompt received no Esc\n' >&2
+  cat "$stderr_log" >&2
+  exit 1
+fi
+if [[ -s "$send_log.into-update-prompt" ]]; then
+  printf 'create: typed into the codex update prompt:\n' >&2
+  cat "$send_log.into-update-prompt" >&2
+  exit 1
+fi
+if [[ "$update_status" -ne 0 ]] || ! grep -Fq 'Created display via /start' "$stdout_log" ||
+  ! grep -Fq $'surface:26\t/rename' "$send_log"; then
+  printf 'create did not finish after the codex update prompt (exit %s)\n' "$update_status" >&2
+  cat "$stderr_log" >&2
+  exit 1
+fi
+grep -Fq 'Sent Esc to the Codex update prompt on surface:26 (attempt 1)' "$stderr_log"
 
 printf 'ok - cmux project create shell fixtures passed\n'

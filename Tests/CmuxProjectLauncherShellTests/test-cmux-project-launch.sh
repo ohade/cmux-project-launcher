@@ -469,6 +469,21 @@ JSON
       # submit cycles in a launch, e.g. the Codex /rename pair followed by $start.
       send_count="$(awk -F '\t' -v surface="$surface" '$1 == surface { count++ } END { print count + 0 }' "${CMUX_FAKE_SEND_LOG:?}" 2>/dev/null || true)"
       key_count="$(awk -F '\t' -v surface="$surface" '$1 == surface { count++ } END { print count + 0 }' "${CMUX_FAKE_KEY_LOG:?}" 2>/dev/null || true)"
+      # CMUX_FAKE_CODEX_UPDATE_PROMPT=live shows Codex's "Update available"
+      # prompt until an Esc reaches it; =after-home shows the home screen on the
+      # first read only, as a fresh Codex paints it about 0.2 s before the prompt.
+      if [[ "$surface" == "surface:26" && -n "${CMUX_FAKE_CODEX_UPDATE_PROMPT:-}" &&
+        ! -e "${CMUX_FAKE_SEND_LOG:?}.update-prompt-dismissed" ]]; then
+        update_reads="$(cat "${CMUX_FAKE_SEND_LOG:?}.update-prompt-reads" 2>/dev/null || printf 0)"
+        update_reads=$((update_reads + 1))
+        printf '%s' "$update_reads" >"${CMUX_FAKE_SEND_LOG:?}.update-prompt-reads"
+        if [[ "$CMUX_FAKE_CODEX_UPDATE_PROMPT" == live || "$update_reads" -gt 1 ]]; then
+          printf '  Update available · 0.177.1 → 0.177.4\n\n'
+          printf '› 1. Update now (runs `npm install -g @openai/codex`)\n'
+          printf '  2. Skip\n  3. Skip until next version\n\n  enter continue · esc skip\n'
+          exit 0
+        fi
+      fi
       case "$surface" in
         surface:26)
           printf 'OpenAI Codex\n'
@@ -754,6 +769,10 @@ JSON
           ;;
       esac
     done
+    if [[ "$surface" == "surface:26" && -n "${CMUX_FAKE_CODEX_UPDATE_PROMPT:-}" &&
+      ! -e "${CMUX_FAKE_SEND_LOG:?}.update-prompt-dismissed" ]]; then
+      printf 'send %s\n' "$payload" >>"${CMUX_FAKE_SEND_LOG:?}.into-update-prompt"
+    fi
     printf '%s\t%s\n' "$surface" "$payload" >>"${CMUX_FAKE_SEND_LOG:?}"
     printf 'send\t%s\t%s\n' "$surface" "$payload" >>"${CMUX_FAKE_EVENT_LOG:?}"
     ;;
@@ -771,6 +790,17 @@ JSON
           ;;
       esac
     done
+    if [[ "$surface" == "surface:26" && -n "${CMUX_FAKE_CODEX_UPDATE_PROMPT:-}" &&
+      ! -e "${CMUX_FAKE_SEND_LOG:?}.update-prompt-dismissed" ]]; then
+      if [[ "$key" == escape ]]; then
+        # The update prompt consumes this Esc; the composer never sees it.
+        : >"${CMUX_FAKE_SEND_LOG:?}.update-prompt-dismissed"
+        printf 'update-prompt-key\t%s\t%s\n' "$surface" "$key" >>"${CMUX_FAKE_EVENT_LOG:?}"
+        exit 0
+      fi
+      # Any other key on the prompt could pick "Update now".
+      printf 'key %s\n' "$key" >>"${CMUX_FAKE_SEND_LOG:?}.into-update-prompt"
+    fi
     printf '%s\t%s\n' "$surface" "$key" >>"${CMUX_FAKE_KEY_LOG:?}"
     printf 'key\t%s\t%s\n' "$surface" "$key" >>"${CMUX_FAKE_EVENT_LOG:?}"
     ;;
@@ -4069,5 +4099,60 @@ room_agents_out="$($launch_bash "$repo_root/bin/cmux-project-launch" --room-agen
 [[ -z "$room_agents_out" ]]
 [[ ! -s "$event_log" ]]
 [[ ! -e "$fake_amq_root/no-such-room" ]]
+
+# When a newer Codex exists, Codex shows an "Update available" prompt before its
+# start screen, with "Update now" selected. On 2026-12-13 a cmux restore lost
+# Codex tabs to it. The launcher must press Esc ("Skip", this launch only) and
+# send nothing else into the prompt: Enter, or a digit, could run the install.
+# A fresh Codex paints its home screen about 0.2 s before the prompt, so one
+# matching read must not count as ready (after-home).
+for update_mode in live after-home; do
+  : >"$send_log"
+  : >"$key_log"
+  : >"$event_log"
+  : >"$create_log"
+  : >"$select_log"
+  : >"$open_log"
+  : >"$close_log"
+  rm -f "$send_log.update-prompt-reads" "$send_log.update-prompt-dismissed" \
+    "$send_log.into-update-prompt"
+  update_status=0
+  CMUX_FAKE_CODEX_UPDATE_PROMPT="$update_mode" \
+    CMUX_FAKE_SEND_LOG="$send_log" \
+    CMUX_FAKE_KEY_LOG="$key_log" \
+    CMUX_FAKE_CREATE_LOG="$create_log" \
+    CMUX_FAKE_SELECT_LOG="$select_log" \
+    CMUX_FAKE_OPEN_LOG="$open_log" \
+    CMUX_FAKE_CLOSE_LOG="$close_log" \
+    CMUX_PROJECT_LAUNCHER_CMUX="$fake_cmux" \
+    CMUX_PROJECT_LAUNCHER_AMQ="$fake_amq" \
+    CMUX_PROJECT_LAUNCHER_OPEN="$fake_open" \
+    CMUX_PROJECT_LAUNCHER_AMQ_ROOT="$fake_amq_root" \
+    CMUX_PROJECT_LAUNCHER_POLL=1 \
+    CMUX_PROJECT_LAUNCHER_SUBMIT_CONFIRM_WAIT=3 \
+    CMUX_PROJECT_LAUNCHER_WAIT=0 \
+      $launch_bash "$repo_root/bin/cmux-project-launch" --no-start demo-project \
+        >"$stdout_log" 2>"$tmp_dir/stderr.log" || update_status=$?
+  if [[ ! -e "$send_log.update-prompt-dismissed" ]]; then
+    printf 'codex update prompt (%s) received no Esc\n' "$update_mode" >&2
+    cat "$tmp_dir/stderr.log" >&2
+    exit 1
+  fi
+  if [[ -s "$send_log.into-update-prompt" ]]; then
+    printf 'the launcher typed into the codex update prompt (%s):\n' "$update_mode" >&2
+    cat "$send_log.into-update-prompt" >&2
+    exit 1
+  fi
+  if [[ "$update_status" -ne 0 ]] || ! grep -Fq $'surface:26\t/rename' "$send_log"; then
+    printf 'the launch did not continue to the Codex rename after the update prompt (%s, exit %s)\n' \
+      "$update_mode" "$update_status" >&2
+    cat "$tmp_dir/stderr.log" >&2
+    exit 1
+  fi
+  if ! grep -Fq 'Sent Esc to the Codex update prompt on surface:26 (attempt 1)' "$tmp_dir/stderr.log"; then
+    printf 'the Esc sent to the codex update prompt (%s) was not reported\n' "$update_mode" >&2
+    exit 1
+  fi
+done
 
 printf 'ok - cmux project launch shell fixtures passed\n'

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-13 — get past Codex's update prompt
+
+When a newer Codex exists, Codex shows an "Update available" prompt before its
+start screen and waits for a key, so the launcher never saw the Codex banner and
+the launch failed. Launch and create now press Esc on a live prompt ("Skip", for
+this launch only; nothing is installed), at most three times, and never send
+Enter or text into it. A fresh Codex paints its home screen about 0.2 s before
+the prompt, so the Codex start screen now counts only after six matching reads
+in a row (about 1.5 s). Update Codex itself with `npm install -g @openai/codex`.
+
 ## 2026-10-05 — choose a project's agents
 
 Merged at `1bedebc`. A launch can start any set of Claude Code, Codex, Grok,

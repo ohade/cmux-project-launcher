@@ -1312,18 +1312,22 @@ agent_not_ready_reason=""
 wait_agent_ready() {
   # 0 = the surface has a live runtime AND shows the agent's boot banner; 1 = not ready,
   # with the cause left in agent_not_ready_reason for the caller's diagnostics.
+  # Codex gets the confirmed start-screen wait, which also passes its update prompt.
   local surface="$1"
   local ready_regex="$2"
+  local agent="$3"
+  local wait_banner=wait_for_surface_text
+  [[ "$agent" == codex ]] && wait_banner=wait_for_codex_start_screen
   agent_not_ready_reason=""
   if ! ensure_surface_runtime "$surface"; then
     agent_not_ready_reason="cmux reported no live terminal tty for $surface"
     return 1
   fi
-  if wait_for_surface_text "$surface" "$ready_regex"; then
+  if "$wait_banner" "$surface" "$ready_regex"; then
     return 0
   fi
   sleep "$wait_seconds"
-  if wait_for_surface_text "$surface" "$ready_regex"; then
+  if "$wait_banner" "$surface" "$ready_regex"; then
     return 0
   fi
   agent_not_ready_reason="$surface never showed a banner matching $ready_regex"
@@ -1449,7 +1453,7 @@ for agent in "${launch_agents[@]}"; do
     else
       agent_var_set "$agent" not_ready_reason "$agent_not_ready_reason"
     fi
-  elif wait_agent_ready "$(agent_var_get "$agent" surface)" "$(agent_var_get "$agent" ready_regex)"; then
+  elif wait_agent_ready "$(agent_var_get "$agent" surface)" "$(agent_var_get "$agent" ready_regex)" "$agent"; then
     agent_var_set "$agent" ready 1
   else
     agent_var_set "$agent" not_ready_reason "$agent_not_ready_reason"

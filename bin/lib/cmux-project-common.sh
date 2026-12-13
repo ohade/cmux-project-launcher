@@ -957,6 +957,90 @@ wait_for_surface_text() {
   return 1
 }
 
+# Captured 2026-12-13 from codex-cli 0.177.1 on live cmux surfaces. When a newer
+# Codex exists, Codex paints an "Update available" prompt before its start
+# screen, with "Update now" selected, and waits for a key. A cmux restore lost
+# Codex tabs to it that day. Esc chooses "Skip" for this launch only and
+# installs nothing; Enter, or a typed name, could run the install. A live prompt
+# ends with its key-hint footer: the footer is the only non-blank row below the
+# last option, so prompt text with anything else below it is old text.
+codex_update_prompt_title='Update available'
+codex_update_prompt_last_option='Skip until next version'
+codex_update_prompt_footer='enter continue · esc skip'
+codex_update_prompt_max_escapes=3
+codex_update_prompt_retry_seconds=2
+# A fresh Codex paints its home screen, which matches the ready regex, about
+# 0.2 s before the prompt replaces it (measured live 2026-12-13). The start
+# screen therefore counts only after this many matching reads in a row.
+codex_start_screen_confirm_reads=6
+codex_start_screen_read_interval="${CMUX_PROJECT_LAUNCHER_CODEX_READ_INTERVAL:-0.25}"
+# Per process: each launch or create run starts at most one Codex surface.
+codex_update_prompt_escapes=0
+codex_update_prompt_last_escape=-100
+codex_update_prompt_gave_up=0
+
+codex_update_prompt_live() {
+  awk -v title="$codex_update_prompt_title" \
+    -v option="$codex_update_prompt_last_option" \
+    -v footer="$codex_update_prompt_footer" '
+    index($0, title) { title_seen = 1 }
+    title_seen && index($0, option) { option_seen = 1; below = 0; footer_last = 0; next }
+    option_seen && NF { below++; footer_last = (index($0, footer) > 0) }
+    END { exit !(option_seen && below == 1 && footer_last) }
+  ' <<<"$1"
+}
+
+# Press Esc on a live Codex update prompt, at most codex_update_prompt_max_escapes
+# times per run and at least codex_update_prompt_retry_seconds clock seconds apart.
+press_codex_update_prompt_escape() {
+  local surface="$1"
+  (( SECONDS - codex_update_prompt_last_escape < codex_update_prompt_retry_seconds )) && return 0
+  if (( codex_update_prompt_escapes >= codex_update_prompt_max_escapes )); then
+    if (( codex_update_prompt_gave_up == 0 )); then
+      codex_update_prompt_gave_up=1
+      echo "The Codex update prompt on $surface is still showing after $codex_update_prompt_escapes Esc presses; no more keys are sent." >&2
+    fi
+    return 0
+  fi
+  codex_update_prompt_escapes=$((codex_update_prompt_escapes + 1))
+  codex_update_prompt_last_escape=$SECONDS
+  if "$cmux_bin" send-key --workspace "$workspace_ref" --surface "$surface" escape >/dev/null 2>&1; then
+    echo "Sent Esc to the Codex update prompt on $surface (attempt $codex_update_prompt_escapes). Update Codex with npm install -g @openai/codex." >&2
+  else
+    echo "Could not press Esc on the Codex update prompt on $surface (attempt $codex_update_prompt_escapes)." >&2
+  fi
+}
+
+# Like wait_for_surface_text for a Codex surface: the start screen must match
+# on codex_start_screen_confirm_reads reads in a row, and a live update prompt
+# gets Esc. A miss, a failed read or a live prompt starts the count again. A
+# count still running at the deadline gets its remaining reads.
+wait_for_codex_start_screen() {
+  local surface="$1"
+  local regex="$2"
+  local deadline=$((SECONDS + poll_seconds))
+  local screen
+  local streak=0
+  while true; do
+    if screen="$("$cmux_bin" read-screen --workspace "$workspace_ref" --surface "$surface" --lines 80 2>/dev/null)"; then
+      if codex_update_prompt_live "$screen"; then
+        streak=0
+        press_codex_update_prompt_escape "$surface"
+      elif grep -Eiq "$regex" <<<"$screen"; then
+        streak=$((streak + 1))
+        (( streak >= codex_start_screen_confirm_reads )) && return 0
+      else
+        streak=0
+      fi
+    else
+      streak=0
+    fi
+    (( SECONDS >= deadline && streak == 0 )) && break
+    sleep "$codex_start_screen_read_interval"
+  done
+  return 1
+}
+
 wait_for_surface_text_strict() {
   local surface="$1"
   local regex="$2"

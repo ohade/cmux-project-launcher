@@ -600,7 +600,7 @@ PY
     fi
   fi
 
-  if ! wait_for_surface_text "$codex_surface" "$codex_ready_regex"; then
+  if ! wait_for_codex_start_screen "$codex_surface" "$codex_ready_regex"; then
     helper_readiness_error
     exit 1
   fi
